@@ -9,7 +9,6 @@ if (-not $args) {
 
 & {
     $psv = (Get-Host).Version.Major
-    $troubleshoot = ''
 
     function Check3rdAV {
         $cmd = if ($psv -ge 3) { 'Get-CimInstance' } else { 'Get-WmiObject' }
@@ -37,29 +36,19 @@ if (-not $args) {
     )
 
     $errors = @()
-    $response = $null
+    $bytes = $null
 
     foreach ($URL in $URLs | Sort-Object { Get-Random }) {
         try {
             Write-Progress -Activity "Downloading clean Script..." -Status "Connecting: $URL" -PercentComplete 0
 
-            if ($psv -ge 3) {
-                $response = Invoke-WebRequest -Uri $URL -UseBasicParsing -TimeoutSec 15 | Select-Object -ExpandProperty Content
-            }
-            else {
-                $wc = New-Object System.Net.WebClient
-                Register-ObjectEvent -InputObject $wc -EventName DownloadProgressChanged -Action {
-                    param($sender, $e)
-                    if ($e.TotalBytesToReceive -gt 0) {
-                        $pct = $e.BytesReceived * 100 / $e.TotalBytesToReceive
-                        Write-Progress -Activity "Downloading clean Script..." -Status "$($pct.ToString('0'))% | $($e.BytesReceived)/$($e.TotalBytesToReceive) bytes" -PercentComplete $pct
-                    }
-                } | Out-Null
-                $response = $wc.DownloadString($URL)
-                Get-EventSubscriber | Where-Object { $_.SourceObject -eq $wc } | Unregister-Event
-            }
+            # 目标返回的是 application/octet-stream，必须按原始字节下载
+            $wc = New-Object System.Net.WebClient
+            $bytes = $wc.DownloadData($URL)
 
-            Write-Progress -Activity "Downloading clean Script..." -Status "Completed" -PercentComplete 100 -Completed
+            if (-not $bytes -or $bytes.Length -eq 0) { throw "Empty response" }
+
+            Write-Progress -Activity "Downloading clean Script..." -Status "Completed ($($bytes.Length) bytes)" -PercentComplete 100 -Completed
             break
         }
         catch {
@@ -68,7 +57,7 @@ if (-not $args) {
         }
     }
 
-    if (-not $response) {
+    if (-not $bytes) {
         Check3rdAV
         foreach ($err in $errors) {
             Write-Host "Error: $($err.Exception.Message)" -ForegroundColor Red
@@ -81,7 +70,14 @@ if (-not $args) {
     $rand = [Guid]::NewGuid().Guid
     $isAdmin = [bool]([Security.Principal.WindowsIdentity]::GetCurrent().Groups -match 'S-1-5-32-544')
     $FilePath = if ($isAdmin) { "$env:SystemRoot\Temp\CLEAN_$rand.cmd" } else { "$env:USERPROFILE\AppData\Local\Temp\CLEAN_$rand.cmd" }
-    Set-Content -Path $FilePath -Value "@::: $rand `r`n$response"
+
+    # 按字节写盘，避免内容被当字符串拼接成数字
+    $header = [Text.Encoding]::ASCII.GetBytes("@echo off`r`n:: clean $rand`r`n")
+    $buffer = New-Object byte[] ($header.Length + $bytes.Length)
+    [Array]::Copy($header, 0, $buffer, 0, $header.Length)
+    [Array]::Copy($bytes, 0, $buffer, $header.Length, $bytes.Length)
+    [IO.File]::WriteAllBytes($FilePath, $buffer)
+
     CheckFile $FilePath
 
     $env:ComSpec = "$env:SystemRoot\system32\cmd.exe"
@@ -100,8 +96,8 @@ if (-not $args) {
     }
     else {
         Start-Process -FilePath $env:ComSpec -ArgumentList "/c """"$FilePath"" $args""" -Wait -Verb RunAs
-    }	
-	
+    }
+
     CheckFile $FilePath
     Remove-Item -Path $FilePath
 } @args
