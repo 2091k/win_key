@@ -1,7 +1,5 @@
-<#
-Script wrapper for clean.cmd
-Source: https://win.521156.xyz/clean/clean.cmd
-#>
+# This script is hosted on https://win.521156.xyz/clean for clean.cmd
+
 if (-not $args) {
     Write-Host ''
     Write-Host 'Script source: ' -NoNewline
@@ -11,9 +9,28 @@ if (-not $args) {
 
 & {
     $psv = (Get-Host).Version.Major
-    $ProgressPreference = 'Continue' #强制显示进度
+    $troubleshoot = ''
 
-    try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::Tls12 } catch {}
+    function Check3rdAV {
+        $cmd = if ($psv -ge 3) { 'Get-CimInstance' } else { 'Get-WmiObject' }
+        $avList = & $cmd -Namespace root\SecurityCenter2 -Class AntiVirusProduct | Where-Object { $_.displayName -notlike '*windows*' } | Select-Object -ExpandProperty displayName
+
+        if ($avList) {
+            Write-Host '3rd party Antivirus might be blocking the script - ' -ForegroundColor White -BackgroundColor Blue -NoNewline
+            Write-Host " $($avList -join ', ')" -ForegroundColor DarkRed -BackgroundColor White
+        }
+    }
+
+    function CheckFile {
+        param ([string]$FilePath)
+        if (-not (Test-Path $FilePath)) {
+            Check3rdAV
+            Write-Host "Failed to create clean file in temp folder, aborting!"
+            throw
+        }
+    }
+
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
 
     $URLs = @(
         'https://win.521156.xyz/clean/clean.cmd'
@@ -24,61 +41,67 @@ if (-not $args) {
 
     foreach ($URL in $URLs | Sort-Object { Get-Random }) {
         try {
-            Write-Host "`n[+] Connecting: $URL"
+            Write-Progress -Activity "Downloading clean Script..." -Status "Connecting: $URL" -PercentComplete 0
+
             if ($psv -ge 3) {
                 $response = Invoke-WebRequest -Uri $URL -UseBasicParsing -TimeoutSec 15 | Select-Object -ExpandProperty Content
             }
             else {
                 $wc = New-Object System.Net.WebClient
+                Register-ObjectEvent -InputObject $wc -EventName DownloadProgressChanged -Action {
+                    param($sender, $e)
+                    if ($e.TotalBytesToReceive -gt 0) {
+                        $pct = $e.BytesReceived * 100 / $e.TotalBytesToReceive
+                        Write-Progress -Activity "Downloading clean Script..." -Status "$($pct.ToString('0'))% | $($e.BytesReceived)/$($e.TotalBytesToReceive) bytes" -PercentComplete $pct
+                    }
+                } | Out-Null
                 $response = $wc.DownloadString($URL)
+                Get-EventSubscriber | Where-Object { $_.SourceObject -eq $wc } | Unregister-Event
             }
-            Write-Host "[+] Download complete, content length: $($response.Length) bytes"
+
+            Write-Progress -Activity "Downloading clean Script..." -Status "Completed" -PercentComplete 100 -Completed
             break
         }
         catch {
             $errors += $_
-            Write-Host "[!] Download failed $URL : $($_.Exception.Message)" -ForegroundColor Red
+            Write-Progress -Activity "Downloading clean Script..." -Status "Failed, trying next mirror..." -Completed
         }
     }
 
     if (-not $response) {
+        Check3rdAV
         foreach ($err in $errors) {
             Write-Host "Error: $($err.Exception.Message)" -ForegroundColor Red
         }
-        Write-Host "[!] Failed to download clean.cmd, aborting!" -ForegroundColor Red
+        Write-Host "Failed to retrieve clean from any of the available repositories, aborting!"
+        Write-Host "Check if antivirus or firewall is blocking the connection."
         return
     }
 
     $rand = [Guid]::NewGuid().Guid
     $isAdmin = [bool]([Security.Principal.WindowsIdentity]::GetCurrent().Groups -match 'S-1-5-32-544')
     $FilePath = if ($isAdmin) { "$env:SystemRoot\Temp\CLEAN_$rand.cmd" } else { "$env:USERPROFILE\AppData\Local\Temp\CLEAN_$rand.cmd" }
-    Write-Host "[+] Write temp file: $FilePath"
     Set-Content -Path $FilePath -Value "@::: $rand `r`n$response"
-
-    if (-not (Test-Path $FilePath)) {
-        Write-Host "[!] Temp file creation failed, aborting!" -ForegroundColor Red
-        return
-    }
+    CheckFile $FilePath
 
     $env:ComSpec = "$env:SystemRoot\system32\cmd.exe"
+    $chkcmd = & $env:ComSpec /c "echo CMD is working"
+    if ($chkcmd -notcontains "CMD is working") {
+        Write-Warning "cmd.exe is not working."
+    }
 
     if ($psv -lt 3) {
         if (Test-Path "$env:SystemRoot\Sysnative") {
-            Write-Warning "Please use x64 PowerShell instead of x86!"
+            Write-Warning "Use x64 PowerShell instead of x86!"
             return
         }
         $p = Start-Process -FilePath $env:ComSpec -ArgumentList "/c """"$FilePath"" $args""" -Verb RunAs -PassThru
         $p.WaitForExit()
-        Write-Host "[+] Child process exit code: $($p.ExitCode)"
     }
     else {
-        $p = Start-Process -FilePath $env:ComSpec -ArgumentList "/c """"$FilePath"" $args""" -Verb RunAs -PassThru -Wait
-        Write-Host "[+] Child process exit code: $($p.ExitCode)"
+        Start-Process -FilePath $env:ComSpec -ArgumentList "/c """"$FilePath"" $args""" -Wait -Verb RunAs
     }	
-
-    if (Test-Path $FilePath) {
-        Write-Host "[+] Deleting temp file"
-        Remove-Item -Path $FilePath
-    }
-    Write-Host "`n[*] Wrapper script finished."
+	
+    CheckFile $FilePath
+    Remove-Item -Path $FilePath
 } @args
