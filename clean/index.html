@@ -1,0 +1,80 @@
+<#
+Script wrapper for clean.cmd
+Source: https://win.521156.xyz/clean/clean.cmd
+#>
+if (-not $args) {
+    Write-Host ''
+    Write-Host 'Script source: ' -NoNewline
+    Write-Host 'https://win.521156.xyz/clean/clean.cmd' -ForegroundColor Green
+    Write-Host ''
+}
+
+& {
+    $psv = (Get-Host).Version.Major
+
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::Tls12 } catch {}
+
+    $URLs = @(
+        'https://win.521156.xyz/clean/clean.cmd'
+    )
+
+    $errors = @()
+    $response = $null
+
+    foreach ($URL in $URLs | Sort-Object { Get-Random }) {
+        try {
+            Write-Progress -Activity "Downloading clean.cmd..." -Status "Connecting: $URL" -PercentComplete 0
+
+            if ($psv -ge 3) {
+                $response = Invoke-WebRequest -Uri $URL -UseBasicParsing -TimeoutSec 15 | Select-Object -ExpandProperty Content
+            }
+            else {
+                $wc = New-Object System.Net.WebClient
+                $response = $wc.DownloadString($URL)
+            }
+
+            Write-Progress -Activity "Downloading clean.cmd..." -Status "Completed" -PercentComplete 100 -Completed
+            break
+        }
+        catch {
+            $errors += $_
+            Write-Progress -Activity "Downloading clean.cmd..." -Status "Download failed" -Completed
+        }
+    }
+
+    if (-not $response) {
+        foreach ($err in $errors) {
+            Write-Host "Error: $($err.Exception.Message)" -ForegroundColor Red
+        }
+        Write-Host "Failed to download clean.cmd, aborting!" -ForegroundColor Red
+        return
+    }
+
+    $rand = [Guid]::NewGuid().Guid
+    $isAdmin = [bool]([Security.Principal.WindowsIdentity]::GetCurrent().Groups -match 'S-1-5-32-544')
+    $FilePath = if ($isAdmin) { "$env:SystemRoot\Temp\CLEAN_$rand.cmd" } else { "$env:USERPROFILE\AppData\Local\Temp\CLEAN_$rand.cmd" }
+    Set-Content -Path $FilePath -Value "@::: $rand `r`n$response"
+
+    if (-not (Test-Path $FilePath)) {
+        Write-Host "Temp file creation failed, aborting!" -ForegroundColor Red
+        return
+    }
+
+    $env:ComSpec = "$env:SystemRoot\system32\cmd.exe"
+
+    if ($psv -lt 3) {
+        if (Test-Path "$env:SystemRoot\Sysnative") {
+            Write-Warning "Please use x64 PowerShell instead of x86!"
+            return
+        }
+        $p = Start-Process -FilePath $env:ComSpec -ArgumentList "/c """"$FilePath"" $args""" -Verb RunAs -PassThru
+        $p.WaitForExit()
+    }
+    else {
+        Start-Process -FilePath $env:ComSpec -ArgumentList "/c """"$FilePath"" $args""" -Wait -Verb RunAs
+    }	
+
+    if (Test-Path $FilePath) {
+        Remove-Item -Path $FilePath
+    }
+} @args
